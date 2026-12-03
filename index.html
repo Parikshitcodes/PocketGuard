@@ -633,7 +633,7 @@ function debits(){return data().transactions.filter(t=>!isCr(t))}
 function credits(){return data().transactions.filter(isCr)}
 function sumOf(a){return a.reduce((x,t)=>x+Number(t.amount),0)}
 let state=JSON.parse(LS.get("pocketGuardData")||"{}");
-let currentMonth=new Date().toISOString().slice(0,7);
+let currentMonth=(n=>n.getFullYear()+"-"+String(n.getMonth()+1).padStart(2,"0"))(new Date());
 let barChart,pieChart;
 
 function ensureMonth(m){
@@ -649,6 +649,19 @@ function data(){return ensureMonth(currentMonth);}
 function spent(){return sumOf(debits());}
 function showToast(t){const x=document.getElementById("toast");x.textContent=t;x.classList.add("show");setTimeout(()=>x.classList.remove("show"),2200)}
 
+function dayCalc(date){
+ /* rule: at the start of a day, whatever is left of the month's money is shared equally by the days still to come (today included).
+    Spend less on a day -> every remaining day gets a bit more. Spend more -> every remaining day gets a bit less. */
+ const m=date.slice(0,7),d=state[m]||{budget:0,transactions:[]},[y,mo,dn]=date.split("-").map(Number),dim=new Date(y,mo,0).getDate(),
+  crs=d.transactions.filter(t=>isCr(t)&&t.date<=date),poolTD=(Number(d.budget)||0)+sumOf(crs),
+  allPool=(Number(d.budget)||0)+sumOf(d.transactions.filter(isCr)),
+  before=sumOf(d.transactions.filter(t=>!isCr(t)&&t.date<date)),spentDay=sumOf(d.transactions.filter(t=>!isCr(t)&&t.date===date)),
+  daysLeft=dim-dn+1,start=poolTD-before,avail=poolTD?start/daysLeft:0,base=poolTD/dim,roll=poolTD?avail-base:0,
+  after=dim-dn,next=after>0?Math.max((start-spentDay)/after,0):0;
+ return {pool:allPool,avg:allPool/dim,base,roll,limit:Math.max(avail,0),left:avail-spentDay,spentDay,after,next};
+}
+const signed=n=>(n<=-0.5?"−":"+")+money(Math.abs(n));
+
 function render(){
  const d=data(), total=spent(), cr=sumOf(credits()), remaining=Math.max(d.budget+cr-total,0);
  document.getElementById("heroCr").textContent=money(cr);document.getElementById("heroDr").textContent=money(total);
@@ -662,15 +675,14 @@ function render(){
  const elapsedDays=isCurrentMonth?now.getDate():new Date(selectedYear,selectedMonth+1,0).getDate();
  const daysLeft=isCurrentMonth?Math.max(new Date(selectedYear,selectedMonth+1,0).getDate()-now.getDate()+1,1):new Date(selectedYear,selectedMonth+1,0).getDate();
  document.getElementById("statDaily").textContent=money(total/Math.max(elapsedDays,1));
- const pool=d.budget+cr,dim=new Date(selectedYear,selectedMonth+1,0).getDate(),base=pool/dim,
-  todayStr=now.getFullYear()+"-"+String(now.getMonth()+1).padStart(2,"0")+"-"+String(now.getDate()).padStart(2,"0"),
-  spentOther=isCurrentMonth?sumOf(debits().filter(t=>t.date!==todayStr)):0,spentToday=isCurrentMonth?sumOf(debits().filter(t=>t.date===todayStr)):0,
-  todayLimit=isCurrentMonth?(pool?Math.max((pool-spentOther)/daysLeft,0):0):base,roll=isCurrentMonth?todayLimit-base:0;
+ const todayStr=todayLocal(),c=dayCalc(isCurrentMonth?todayStr:currentMonth+"-01"),pool=c.pool,base=isCurrentMonth?c.base:c.avg,
+  todayLimit=isCurrentMonth?c.limit:base,roll=isCurrentMonth?c.roll:0;
  document.getElementById("statDailyLimit").textContent=money(todayLimit);
- document.getElementById("heroLeft").textContent=isCurrentMonth?money(Math.max(todayLimit-spentToday,0)):"—";
+ document.getElementById("heroLeft").textContent=isCurrentMonth?money(Math.max(c.left,0)):"—";
  document.getElementById("statDailyLimitSub").textContent=isCurrentMonth?`${money(base)} base ${roll<0?"−":"+"} ${money(Math.abs(roll))} rollover`:"monthly budget ÷ days";
- document.getElementById("rollAmt").textContent=(roll<0?"−":"+")+money(Math.abs(roll));
- document.getElementById("rollText").textContent=!pool?"Set a budget to start tracking your daily limit.":!isCurrentMonth?"Rollover is calculated live for the current month.":roll>0.5?`You spent less than your limit on earlier days — that saved money has rolled into today's limit.`:roll<-0.5?`You went over your limit earlier — today's limit is trimmed to balance the month.`:`Stay within ${money(base)} a day and anything unspent rolls forward automatically.`;
+ document.getElementById("rollAmt").textContent=signed(roll);
+ document.getElementById("rollText").textContent=!pool?"Set a budget to start tracking your daily limit.":!isCurrentMonth?"Rollover is calculated live for the current month.":roll>0.5?`You spent less on earlier days — the saved money is shared across the days that are left.`:roll<-0.5?`You overspent earlier — the extra is deducted from the days that are left.`:`Spend less than the limit and the extra is shared across the days that are left.`;
+ if(isCurrentMonth&&pool&&c.after>0)document.getElementById("rollText").textContent+=` After today: ${money(c.next)} a day for the remaining ${c.after} day${c.after===1?"":"s"}.`;
  const sums=catSums(), top=CATS.reduce((a,c)=>sums[c]>sums[a]?c:a,CATS[0]);
  document.getElementById("statTop").textContent=total?top:"—";
  document.getElementById("statTopSub").textContent=total?money(sums[top])+" spent":"No spending yet";
@@ -920,9 +932,7 @@ function renderDaily(){
  const m=selDay.slice(0,7),d=state[m]||{budget:0,transactions:[]},tx=d.transactions.filter(t=>t.date===selDay),
   drs=tx.filter(t=>!isCr(t)),crs=tx.filter(isCr),dr=sumOf(drs),cr=sumOf(crs),cb=sumOf(crs.filter(t=>t.category==="Cashback")),
   [y,mo,dn]=selDay.split("-").map(Number),dim=new Date(y,mo,0).getDate(),pool=d.budget+sumOf(d.transactions.filter(isCr)),isToday=selDay===todayLocal();
- let limit=pool/dim;
- if(isToday){const other=sumOf(d.transactions.filter(t=>!isCr(t)&&t.date!==selDay));limit=pool?Math.max((pool-other)/(dim-dn+1),0):0}
- const left=limit-dr;
+ const c=dayCalc(selDay),limit=c.limit,left=c.left;
  $("dayPicker").value=selDay;
  $("dyLabel").textContent=(isToday?"TODAY · ":"")+new Date(selDay+"T12:00:00").toLocaleDateString("en-IN",{weekday:"long",day:"numeric",month:"long",year:"numeric"}).toUpperCase();
  $("dyLeft").textContent=(left<0?"−":"")+money(Math.abs(left));
@@ -941,14 +951,15 @@ function renderDaily(){
  const cs={};drs.forEach(t=>{cs[t.category]=(cs[t.category]||0)+Number(t.amount)});
  $("dyCats").innerHTML=Object.keys(cs).map(c=>`<div class="cat-row"><div class="cat-name">${ICONS[c]||"💸"} ${c==="Friend Pay"?"Paid to friends":escHtml(c)}</div><div class="bar"><span style="width:${dr?cs[c]/dr*100:0}%"></span></div><b>${money(cs[c])}</b></div>`).join("")||'<div class="empty">No spending on this day.</div>';
  const mDr=sumOf(d.transactions.filter(t=>!isCr(t))),mCr=sumOf(d.transactions.filter(isCr)),mRem=Math.max(d.budget+mCr-mDr,0),
-  now=new Date(),isCur=now.getFullYear()===y&&now.getMonth()===mo-1,elapsed=isCur?now.getDate():dim,base=pool/dim,roll=isToday?limit-base:0,
+  now=new Date(),isCur=now.getFullYear()===y&&now.getMonth()===mo-1,elapsed=isCur?now.getDate():dim,base=c.base,roll=c.roll,
   ms={};d.transactions.filter(t=>!isCr(t)&&CATS.includes(t.category)).forEach(t=>{ms[t.category]=(ms[t.category]||0)+Number(t.amount)});
  const tops=Object.keys(ms).sort((a,b)=>ms[b]-ms[a])[0];
  $("dxRem").textContent=money(mRem);$("dxAvg").textContent=money(mDr/Math.max(elapsed,1));
- $("dxLimit").textContent=money(limit);$("dxLimitSub").textContent=isToday?`${money(base)} base ${roll<0?"−":"+"} ${money(Math.abs(roll))} rollover`:"monthly budget ÷ days";
+ $("dxLimit").previousElementSibling.querySelector("small").textContent=isToday?"Today's limit":"Day's limit";$("dxLimit").textContent=money(limit);$("dxLimitSub").textContent=`${money(base)} base ${roll<=-0.5?"−":"+"} ${money(Math.abs(roll))} rollover`;
  $("dxTop").textContent=tops||"—";$("dxTopSub").textContent=tops?money(ms[tops])+" spent":"No spending yet";
- $("dxRollAmt").textContent=(roll<0?"−":"+")+money(Math.abs(roll));
- $("dxRollText").textContent=!pool?"Set a budget to start tracking your daily limit.":!isToday?"Rollover is calculated live for today.":roll>0.5?"You spent less than your limit on earlier days — that saved money has rolled into today's limit.":roll<-0.5?"You went over your limit earlier — today's limit is trimmed to balance the month.":`Stay within ${money(base)} a day and anything unspent rolls forward automatically.`;
+ $("dxRollAmt").textContent=signed(roll);
+ $("dxRollText").textContent=!pool?"Set a budget to start tracking your daily limit.":roll>0.5?"You spent less on earlier days — the saved money is shared across the days that are left.":roll<-0.5?"You overspent earlier — the extra is deducted from the days that are left.":`Spend less than the limit and the extra is shared across the days that are left.`;
+ if(pool&&c.after>0)$("dxRollText").textContent+=` After this day: ${money(c.next)} a day for the remaining ${c.after} day${c.after===1?"":"s"}.`;
 }
 const _render=render;render=function(){_render();renderDaily();renderTrend();renderTicker();renderShell()};
 setOv("daily");
@@ -986,9 +997,7 @@ function renderTrend(){
 }
 
 function renderShell(){
- const now=new Date(),m=todayLocal().slice(0,7),d=state[m]||{budget:0,transactions:[]},dim=new Date(now.getFullYear(),now.getMonth()+1,0).getDate(),dn=now.getDate(),
-  pool=d.budget+sumOf(d.transactions.filter(isCr)),other=sumOf(d.transactions.filter(t=>!isCr(t)&&t.date!==todayLocal())),
-  limit=pool?Math.max((pool-other)/(dim-dn+1),0):0,sp=sumOf(d.transactions.filter(t=>!isCr(t)&&t.date===todayLocal())),left=limit-sp;
+ const c=dayCalc(todayLocal()),limit=c.limit,sp=c.spentDay,left=c.left;
  $("sbLeft").textContent=(left<0?"−":"")+money(Math.abs(left));
  $("sbProg").style.width=(limit?Math.min(sp/limit*100,100):0)+"%";
 }
